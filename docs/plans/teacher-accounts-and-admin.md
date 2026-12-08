@@ -119,11 +119,10 @@ All run on the local Firebase emulators (Java needed), signing in fake Google us
 4. TingoTango: key moved out of Downloads → `npm run migrate` → deploy (run by the user) → admin created → content adopted →
    checked by the user.
 5. Cleanup: TingoTango removed from this repo, `/tingo` redirect, old `tingo_*` data deleted.
-6. TingoTango pushed to GitHub.
+6. Both repos pushed to GitHub.
 
 ## 7. Open items
 
-- **Jeopardy commits not pushed**: this repo has local commits ahead of `origin/main`.
 - **Jeopardy seed key**: `npm run seed` here needs a service-account key for `jeopardy-76b82` (only when adding official
   questions).
 - **Not built**: reassigning a topic's owner in the admin's Contenido tab (was in the original admin-panel list).
