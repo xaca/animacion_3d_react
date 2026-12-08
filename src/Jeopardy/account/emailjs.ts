@@ -6,8 +6,12 @@
 //   VITE_EMAILJS_TEMPLATE_ID=template_xxx
 //   VITE_EMAILJS_PUBLIC_KEY=xxxxxxxx
 //
-// The EmailJS template must use the variables {{to_email}}, {{subject}} and {{message}}.
+// The EmailJS template uses {{to_email}}, {{subject}}, {{message}} (plain text) or
+// {{{message_html}}} (keeps the line breaks), {{name}} (From Name) and {{email}} (Reply To):
+// name and email are the signed-in admin's, so replies go to them.
 // Restrict the public key to your site's domain in the EmailJS dashboard.
+
+import { currentAccount } from "./session";
 
 const env = import.meta.env as Record<string, string | undefined>;
 const SERVICE_ID = env.VITE_EMAILJS_SERVICE_ID;
@@ -25,8 +29,18 @@ export async function sendInviteEmail(to: string, subject: string, message: stri
             service_id: SERVICE_ID,
             template_id: TEMPLATE_ID,
             user_id: PUBLIC_KEY,
-            template_params: { to_email: to, subject, message },
+            template_params: {
+                to_email: to,
+                subject,
+                message,
+                message_html: escapeHtml(message).replace(/\n/g, "<br>"),
+                name: currentAccount()?.name ?? "",
+                email: currentAccount()?.email ?? "",
+            },
         }),
     });
     if (!res.ok) throw new Error(`EmailJS respondió ${res.status}: ${await res.text()}`);
 }
+
+const escapeHtml = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
