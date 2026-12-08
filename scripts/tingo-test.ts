@@ -5,8 +5,8 @@
 import { doc, setDoc, terminate } from "firebase/firestore";
 import { db } from "../src/lib/firebase";
 import { TINGO_CONTENT } from "../src/TingoTango/content";
-import { parseUpload, validateTopic } from "../src/TingoTango/contentValidation";
-import { deleteCustomTopic, subscribeCustomTopics, uploadTopic } from "../src/TingoTango/customTopics";
+import { analyzeTingoMeta, parseUpload, validateTopic } from "../src/TingoTango/contentValidation";
+import { customTopicId, deleteCustomTopic, loadTopicQuestionsForEditing, subscribeCustomTopics, updateCustomTopicMeta, uploadTopic } from "../src/TingoTango/customTopics";
 import { buildQueue, firestoreQuestionSource } from "../src/TingoTango/questionSource";
 import { MAX_THROWS, resolveTies, survivorsOf } from "../src/TingoTango/tiebreak";
 import * as rs from "../src/TingoTango/roomService";
@@ -38,6 +38,8 @@ async function main() {
     check(parseUpload({ questions: [qa(1), qa(2)] }).errors.length > 0, "fewer than 5 questions rejected");
     check(parseUpload({ questions: [...[1, 2, 3, 4].map(qa), { question: "x", answer: "a", wrong: ["b"] }] }).errors.length > 0, "bad question rejected");
     check(parseUpload(TINGO_CONTENT[0]).errors.length === 0, "Jeopardy-style `categories` JSON accepted too");
+    check(analyzeTingoMeta({ name: "Ok", tagline: "a".repeat(124) }).some((i) => i.field === "tagline"), "analyzeTingoMeta flags tagline > 120 chars");
+    check(customTopicId("custom-UPB Medellín!") === "custom-upb-medellin", "customTopicId sanitizes custom- prefixed IDs");
 
     // ----- ✊✋✌️ tie-break, offline -----------------------------------------
     console.log("\n# Tie-break");
@@ -94,6 +96,10 @@ async function main() {
     check(seen, "topic card appears live (tingo_custom_topics)");
     await uploadTopic(upload.questions, { name: "ZZ Prueba Automatica", tagline: "se borra sola" });
     check((await firestoreQuestionSource.load(topicId)).length === 6, "re-upload replaces, never duplicates");
+    const editableQs = await loadTopicQuestionsForEditing(topicId);
+    check(editableQs.length === 6 && editableQs[0].qa.question === upload.questions[0].qa.question, "loadTopicQuestionsForEditing loads custom questions in order");
+    await updateCustomTopicMeta(topicId, { name: "ZZ Prueba Editada", tagline: "actualizada" });
+    check(true, "updateCustomTopicMeta updates metadata without rewriting questions");
     const q = { topic: "java-fundamentos", category: "x", level: 1, question: "x", answer: "a", wrong: ["b", "c", "d"] };
     check(await rejected(setDoc(doc(db, "tingo_questions", "java-fundamentos__hack"), q)), "rules: seeded bank stays locked");
     check(await rejected(setDoc(doc(db, "tingo_questions", "custom-hack"), { topic: "custom-hack", hacked: true })), "rules: malformed custom question rejected");

@@ -12,12 +12,23 @@
 //
 // Exits with code 1 if any check fails.
 
-import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
 import { db } from "../../../../src/lib/firebase";
 import { VALUES } from "../../../../src/Jeopardy/questions";
 import { TOPIC_CONTENT } from "../../../../src/Jeopardy/content";
 import { buildBoardFrom } from "../../../../src/Jeopardy/questionService";
-import { TOPICS } from "../../../../src/Jeopardy/topics";
+import { GROUPS, TOPICS } from "../../../../src/Jeopardy/topics";
+import {
+    MAX_TAGLINE_CHARS,
+    analyzeTopicContent,
+    analyzeTopicMeta,
+    diagnoseJsonError,
+    smartTrim,
+    stripJsonFences,
+    validateTopic,
+} from "../../../../src/Jeopardy/contentValidation";
+import { customTopicId, explainFirebaseError } from "../../../../src/Jeopardy/multiplayer/customTopics";
+import { customGroupId, deleteCustomGroup, resolveGroupId, saveCustomGroup } from "../../../../src/Jeopardy/multiplayer/customGroups";
 import { rankTeams } from "../../../../src/Jeopardy/teams";
 import * as rs from "../../../../src/Jeopardy/multiplayer/roomService";
 import { splitClass } from "../../../../src/Jeopardy/multiplayer/teamMath";
@@ -102,6 +113,40 @@ check(split(NaN, 3) === "1x3", `bad input stays valid (${split(NaN, 3)})`);
     check(rs.acceptCopy(r(4), r(5), "check") && rs.acceptCopy(r(4), r(5), "own write"), "own writes and server checks count like the push");
     check(rs.acceptCopy(r(), r(), "push") && !rs.acceptCopy(r(), r(), "check"), "rooms without rev follow the push, as before");
     check(rs.acceptCopy(r(4), null, "push") && !rs.acceptCopy(r(4), null, "own write"), "only the push or a check can say the room is gone");
+}
+
+// Uploader validation & diagnostics (1:1 parity with firestore.rules)
+{
+    const seededErrs = TOPIC_CONTENT.flatMap((t) => validateTopic(t, t.id));
+    check(seededErrs.length === 0, `validateTopic passes every built-in topic (${seededErrs.length} errors)`);
+
+    const longTagline = "a".repeat(124);
+    const metaIssues = analyzeTopicMeta({ name: "UPB Medellín y Carreras Tech", tagline: longTagline, group: "coding", rawGroup: "university" }, GROUPS);
+    check(metaIssues.some((i) => i.field === "tagline" && i.severity === "error"), "analyzeTopicMeta flags tagline > 120 chars as error");
+    check(metaIssues.some((i) => i.field === "group" && i.severity === "warning"), "analyzeTopicMeta warns on unknown group from JSON");
+    check(smartTrim("Historia y programas de ingeniería de software, diseño, entretenimiento digital y carreras tecnológicas en UPB Medellín hoy", MAX_TAGLINE_CHARS).length <= MAX_TAGLINE_CHARS, "smartTrim cuts long taglines cleanly within 120 chars");
+
+    const longCatTopic = {
+        categories: {
+            ["Categoría extremadamente larga que excede el límite de sesenta caracteres"]: TOPIC_CONTENT[0].categories[Object.keys(TOPIC_CONTENT[0].categories)[0]],
+            ...Object.fromEntries(Object.entries(TOPIC_CONTENT[0].categories).slice(1)),
+        },
+    };
+    check(analyzeTopicContent(longCatTopic).some((i) => i.field === "category" && i.severity === "error"), "analyzeTopicContent flags category names > 60 chars");
+
+    const fenced = "```json\n{\"name\":\"Test\"}\n```";
+    check(stripJsonFences(fenced) === "{\"name\":\"Test\"}", "stripJsonFences unwraps markdown json blocks");
+    check(diagnoseJsonError(fenced, new SyntaxError("Unexpected token `")).tip?.includes("Quitar marcas") === true, "diagnoseJsonError explains markdown json fences");
+    check(diagnoseJsonError('{"a": 1,}', new SyntaxError("Expected double-quoted property name at position 8")).tip?.includes("coma sobrante") === true, "diagnoseJsonError catches trailing commas");
+
+    check(customTopicId("custom-UPB Medellín!") === "custom-upb-medellin", "customTopicId sanitizes custom- prefixed IDs");
+    check(customTopicId("!!!") === "custom-tema", "customTopicId falls back safely on empty slug");
+
+    const exp = explainFirebaseError({ code: "permission-denied", message: "Missing or insufficient permissions." }, { tagline: longTagline });
+    check(exp.code === "permission-denied" && exp.cause.includes("124"), "explainFirebaseError pinpoints permission-denied causes");
+
+    check(customGroupId("Universidad UPB Medellín 2026 Extra") === "custom-universidad-upb-medelli" && customGroupId("Universidad UPB Medellín 2026 Extra").length <= 30, "customGroupId stays within 30 chars");
+    check(resolveGroupId("university", [...GROUPS, { id: "custom-university", name: "🎓 University" }]) === "custom-university", "resolveGroupId matches custom-<slug> from raw JSON group");
 }
 
 // ----- 2. Seeded collection --------------------------------------------------
@@ -675,6 +720,63 @@ try {
 } finally {
     await rs.deleteRoom(code3);
     console.log(`Room ${code3} deleted`);
+}
+
+// ----- 6. Custom categories (custom_groups) CRUD & rules ---------------------
+
+const testGroupId = `custom-test-${Date.now().toString(36).slice(-6)}`;
+const testTopicId = `custom-grp-t-${Date.now().toString(36).slice(-6)}`;
+try {
+    // Rules reject non-custom IDs and oversized names (> 30 chars)
+    const badIdRejected = await setDoc(doc(db, "custom_groups", "illegal-cat"), {
+        id: "illegal-cat",
+        emoji: "🧪",
+        name: "Illegal",
+        createdAt: Date.now(),
+    }).then(
+        () => false,
+        () => true
+    );
+    check(badIdRejected, "firestore.rules rejects custom_groups writes without custom- prefix");
+
+    const badNameRejected = await setDoc(doc(db, "custom_groups", testGroupId), {
+        id: testGroupId,
+        emoji: "🧪",
+        name: "A".repeat(31),
+        createdAt: Date.now(),
+    }).then(
+        () => false,
+        () => true
+    );
+    check(badNameRejected, "firestore.rules rejects custom_groups with name > 30 chars");
+
+    // Create, update, and delete with topic reassignment
+    const created = await saveCustomGroup({ id: testGroupId, emoji: "🎓", name: "Test Uni" });
+    const snap1 = await getDoc(doc(db, "custom_groups", testGroupId));
+    check(snap1.exists() && snap1.data()?.name === "Test Uni" && created.id === testGroupId, "saveCustomGroup creates custom_groups doc");
+
+    await saveCustomGroup({ id: testGroupId, emoji: "🏛️", name: "Test UPB" });
+    const snap2 = await getDoc(doc(db, "custom_groups", testGroupId));
+    check(snap2.data()?.emoji === "🏛️" && snap2.data()?.name === "Test UPB", "saveCustomGroup updates emoji and name in place");
+
+    // Create a throwaway topic in that group, then delete the group and verify reassignment
+    await setDoc(doc(db, "custom_topics", testTopicId), {
+        id: testTopicId,
+        name: "Throwaway Topic",
+        tagline: "Reassign check",
+        group: testGroupId,
+        isNew: false,
+        createdAt: Date.now(),
+    });
+    const { reassigned } = await deleteCustomGroup(testGroupId, "coding");
+    const groupGone = !(await getDoc(doc(db, "custom_groups", testGroupId))).exists();
+    const movedTopic = (await getDoc(doc(db, "custom_topics", testTopicId))).data();
+    check(groupGone && reassigned === 1 && movedTopic?.group === "coding", "deleteCustomGroup deletes group and reassigns its topics safely");
+} catch (error) {
+    check(false, `custom_groups test failed: ${error}`);
+} finally {
+    await deleteDoc(doc(db, "custom_groups", testGroupId)).catch(() => {});
+    await deleteDoc(doc(db, "custom_topics", testTopicId)).catch(() => {});
 }
 
 console.log(failures === 0 ? "\nAll checks passed" : `\n${failures} check(s) failed`);

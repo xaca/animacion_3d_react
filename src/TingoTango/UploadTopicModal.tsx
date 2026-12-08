@@ -1,7 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { MAX_UPLOAD_QUESTIONS, MIN_UPLOAD_QUESTIONS, parseUpload, slug, type UploadTopicContent } from "./contentValidation";
-import { customTopicId, deleteCustomTopic, uploadTopic, useCustomTopics } from "./customTopics";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+    MAX_TAGLINE_CHARS,
+    MAX_TOPIC_NAME_CHARS,
+    MAX_UPLOAD_QUESTIONS,
+    MIN_UPLOAD_QUESTIONS,
+    analyzeTingoMeta,
+    analyzeTingoUpload,
+    diagnoseJsonError,
+    slug,
+    smartTrim,
+    stripJsonFences,
+    type UploadTopicContent,
+    type ValidationIssue,
+} from "./contentValidation";
+import {
+    customTopicId,
+    deleteCustomTopic,
+    explainFirebaseError,
+    uploadTopic,
+    useCustomTopics,
+    type CustomTopicDoc,
+    type ExplainedFirebaseError,
+} from "./customTopics";
 import Tabs from "./Tabs";
+
+const TopicEditorModal = lazy(() => import("./TopicEditorModal"));
 
 // "Variables Java" and "Java Variables" are the same words in another order: same token
 // set → almost surely the same topic typed differently (would create a duplicate)
@@ -38,10 +61,31 @@ function downloadTemplate() {
     URL.revokeObjectURL(url);
 }
 
-// 📥 Subir tema (JSON), copied from Jeopardy's uploader and adapted: a fixed-height tabbed
-// wizard (no page scroll): 1·JSON (paste or pick, validated live) → 2·Detalles (name,
-// description) → Subir, which lands on 📚 Subidos (delete). Rules only accept shape-valid
-// `custom-` docs, so there is no permission dance anywhere.
+function IssueCard({ issue }: { issue: ValidationIssue }) {
+    const isError = issue.severity === "error";
+    return (
+        <li
+            className={`rounded-lg px-3 py-2 border text-xs leading-relaxed ${
+                isError ? "bg-red-950/60 border-red-400/50" : "bg-amber-950/50 border-amber-300/50"
+            }`}
+        >
+            <div className="flex items-baseline gap-1.5 flex-wrap">
+                <span className={`font-bold ${isError ? "text-red-200" : "text-amber-200"}`}>
+                    {isError ? "✕" : "⚠️"} {issue.location}:
+                </span>
+                <span>{issue.message}</span>
+            </div>
+            {issue.tip && (
+                <p className="mt-1 opacity-85">
+                    <span className="font-semibold">💡 Consejo:</span> {issue.tip}
+                </p>
+            )}
+        </li>
+    );
+}
+
+// 📥 Subir tema (JSON) for TingoTango: 1·JSON (live diagnostics + tips) → 2·Detalles
+// (char counters + quick-fixes) → 📚 Subidos (edit / delete).
 export default function UploadTopicModal({ onClose, onDeleted }: Props) {
     const [tab, setTab] = useState<Tab>("json");
     const [raw, setRaw] = useState("");
@@ -49,27 +93,41 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
     const [tagline, setTagline] = useState("");
     const [busy, setBusy] = useState(false);
     const [note, setNote] = useState("");
+    const [uploadError, setUploadError] = useState<ExplainedFirebaseError | null>(null);
+    const [editingTopic, setEditingTopic] = useState<CustomTopicDoc | null>(null);
     const uploaded = useCustomTopics();
 
     useEffect(() => {
+        if (editingTopic) return;
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") onClose();
         };
         addEventListener("keydown", onKey);
         return () => removeEventListener("keydown", onKey);
-    }, [onClose]);
+    }, [onClose, editingTopic]);
+
+    const fencedJson = useMemo(() => stripJsonFences(raw), [raw]);
 
     // Live validation of whatever is pasted
-    const { content, questions, errors } = useMemo(() => {
-        if (!raw.trim()) return { content: null, questions: [], errors: [] as string[] };
+    const { content, questions, contentIssues } = useMemo(() => {
+        if (!raw.trim()) return { content: null, questions: [], contentIssues: [] as ValidationIssue[] };
         try {
             const parsed = JSON.parse(raw) as UploadTopicContent;
-            const { questions: qs, errors: errs } = parseUpload(parsed);
-            return { content: errs.length === 0 ? parsed : null, questions: qs, errors: errs };
+            const { questions: qs, issues } = analyzeTingoUpload(parsed);
+            const hasErrors = issues.some((i) => i.severity === "error");
+            return { content: hasErrors ? null : parsed, questions: qs, contentIssues: issues };
         } catch (e) {
-            return { content: null, questions: [], errors: [`JSON inválido: ${e instanceof Error ? e.message : e}`] };
+            return { content: null, questions: [], contentIssues: [diagnoseJsonError(raw, e)] };
         }
     }, [raw]);
+
+    const contentErrors = useMemo(() => contentIssues.filter((i) => i.severity === "error"), [contentIssues]);
+
+    // Live metadata validation (1:1 with firestore.rules `isTingoCustomTopic`)
+    const metaIssues = useMemo(() => analyzeTingoMeta({ name, tagline }), [name, tagline]);
+    const metaErrors = useMemo(() => metaIssues.filter((i) => i.severity === "error"), [metaIssues]);
+    const nameIssue = metaErrors.find((i) => i.field === "name");
+    const taglineIssue = metaErrors.find((i) => i.field === "tagline");
 
     // The moment the JSON turns valid, move on to the details (paste → one less click)
     const wasValid = useRef(false);
@@ -81,12 +139,13 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
     function applyJson(text: string) {
         setRaw(text);
         setNote("");
+        setUploadError(null);
         try {
             const parsed = JSON.parse(text) as UploadTopicContent;
-            if (parsed.name) setName(parsed.name);
-            if (parsed.tagline) setTagline(parsed.tagline);
+            if (typeof parsed.name === "string") setName(parsed.name);
+            if (typeof parsed.tagline === "string") setTagline(parsed.tagline);
         } catch {
-            // the validator will say it
+            // diagnoseJsonError reports invalid JSON live
         }
     }
 
@@ -96,17 +155,20 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
     }
 
     async function upload() {
-        if (!content || !name.trim() || busy) return;
+        if (!content || metaErrors.length > 0 || busy) return;
         setBusy(true);
         setNote("");
+        setUploadError(null);
+        const cleanName = name.trim();
+        const cleanTagline = tagline.trim();
         try {
-            const result = await uploadTopic(questions, { id: content.id, name: name.trim(), tagline: tagline.trim() });
-            setNote(`✅ "${name.trim()}" subido con ${result.count} preguntas — ya aparece en los temas`);
+            const result = await uploadTopic(questions, { id: content.id, name: cleanName, tagline: cleanTagline });
+            setNote(`✅ "${cleanName}" subido con ${result.count} preguntas — ya aparece en los temas`);
             setRaw("");
             setTab("subidos");
         } catch (e) {
             console.error("Upload failed", e);
-            setNote("❌ No se pudo subir. Revisa la conexión (y que las reglas nuevas estén desplegadas).");
+            setUploadError(explainFirebaseError(e, { name: cleanName, tagline: cleanTagline, questionCount: questions.length }));
         } finally {
             setBusy(false);
         }
@@ -117,9 +179,11 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
         try {
             await deleteCustomTopic(id);
             onDeleted?.(id);
+            setNote(`✅ "${topicName}" borrado`);
         } catch (e) {
             console.error("Delete failed", e);
-            alert("No se pudo borrar. Revisa la conexión.");
+            const exp = explainFirebaseError(e);
+            setNote(`❌ ${exp.title}: ${exp.cause}`);
         }
     }
 
@@ -128,27 +192,37 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
         setName("");
         setTagline("");
         setNote("");
+        setUploadError(null);
         setTab("json");
     }
 
+    if (editingTopic) {
+        return (
+            <Suspense fallback={null}>
+                <TopicEditorModal key={editingTopic.id} topic={editingTopic} onClose={() => setEditingTopic(null)} />
+            </Suspense>
+        );
+    }
+
     const input = "bg-white text-slate-900 rounded-lg px-3 py-2 w-full";
-    const ready = content !== null && name.trim().length > 0;
+    const ready = content !== null && metaErrors.length === 0;
     const categoryNames = [...new Set(questions.map((q) => q.category))];
 
     // Same id the upload will use (the JSON's id wins over the typed name, like uploadTopic)
     const targetId = content && name.trim() ? customTopicId(content.id || name.trim()) : null;
     const replaces = targetId !== null ? (uploaded.find((t) => t.id === targetId) ?? null) : null;
-    // Same words in a different order/casing but another id: about to create a duplicate
     const lookalike =
         targetId !== null && replaces === null && name.trim()
             ? (uploaded.find((t) => t.id !== targetId && tokenKey(t.name) === tokenKey(name)) ?? null)
             : null;
 
+    const nameLen = name.trim().length;
+    const taglineLen = tagline.trim().length;
+
     return (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
-            {/* Fixed height, internal layout: header + tabs + panel + footer — the modal never scrolls */}
             <div
-                className="bg-slate-800 text-white w-full max-w-3xl h-[min(40rem,92dvh)] rounded-2xl p-5 text-left shadow-2xl border border-white/10 flex flex-col gap-3"
+                className="bg-slate-800 text-white w-full max-w-3xl h-[min(42rem,92dvh)] rounded-2xl p-5 text-left shadow-2xl border border-white/10 flex flex-col gap-3"
                 onClick={(e) => e.stopPropagation()}
             >
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
@@ -161,7 +235,10 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
                             { value: "subidos" as const, label: `📚 Subidos (${uploaded.length})` },
                         ]}
                         value={tab}
-                        onChange={(t) => setTab(t)}
+                        onChange={(t) => {
+                            setTab(t);
+                            setUploadError(null);
+                        }}
                     />
                     <button type="button" onClick={onClose} className="text-2xl opacity-70 hover:opacity-100 cursor-pointer" aria-label="Cerrar">
                         ✕
@@ -187,17 +264,28 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
                                 placeholder={`{ "name": "Mi Tema", "questions": [ … ] }\n\nCada pregunta: { "question", "answer", "wrong": [3 incorrectas], "code"? }\nEntre ${MIN_UPLOAD_QUESTIONS} y ${MAX_UPLOAD_QUESTIONS} preguntas. También sirve un JSON de Jeopardy (con "categories").`}
                                 spellCheck={false}
                                 className={`min-h-0 w-full bg-black/30 border rounded-lg p-3 font-mono text-xs text-white ${
-                                    raw.trim() && errors.length > 0 ? "flex-[1] border-red-400/60" : "flex-1 border-white/20"
+                                    raw.trim() && contentErrors.length > 0 ? "flex-[1] border-red-400/60" : "flex-1 border-white/20"
                                 }`}
                             />
-                            {raw.trim() && errors.length > 0 && (
-                                <div className="flex-[1] min-h-0 overflow-y-auto bg-red-900/50 border border-red-400/50 rounded-lg p-3 text-sm">
-                                    <p className="font-bold mb-1">
-                                        {errors.length} problema{errors.length === 1 ? "" : "s"} por corregir:
-                                    </p>
-                                    <ul className="list-disc ml-5 space-y-0.5">
-                                        {errors.map((e, i) => (
-                                            <li key={i}>{e}</li>
+                            {raw.trim() && contentIssues.length > 0 && (
+                                <div className="flex-[1] min-h-0 overflow-y-auto bg-black/25 border border-white/15 rounded-lg p-3 text-sm space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="font-bold text-red-300">
+                                            {contentErrors.length} error{contentErrors.length === 1 ? "" : "es"} por corregir:
+                                        </p>
+                                        {fencedJson !== null && (
+                                            <button
+                                                type="button"
+                                                onClick={() => applyJson(fencedJson)}
+                                                className="bg-yellow-300 text-black font-bold text-xs px-2.5 py-1 rounded-md cursor-pointer hover:bg-white"
+                                            >
+                                                ✨ Quitar marcas ```json
+                                            </button>
+                                        )}
+                                    </div>
+                                    <ul className="space-y-1.5">
+                                        {contentIssues.map((issue, i) => (
+                                            <IssueCard key={i} issue={issue} />
                                         ))}
                                     </ul>
                                 </div>
@@ -206,35 +294,118 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
                     )}
 
                     {tab === "detalles" && content && (
-                        <>
-                            <p className="shrink-0 text-green-300 font-bold">
+                        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 pr-1">
+                            <p className="text-green-300 font-bold">
                                 ✓ JSON válido: {questions.length} preguntas
                                 {categoryNames.length > 1 && ` · ${categoryNames.length} categorías (en Tingo se mezclan todas)`}
                             </p>
                             {replaces && (
-                                <p className="shrink-0 bg-yellow-300 text-black font-bold rounded-lg px-3 py-2 text-sm">
+                                <p className="bg-yellow-300 text-black font-bold rounded-lg px-3 py-2 text-sm">
                                     ⚠️ Ya existe <b>{replaces.name}</b>: al subir se <u>reemplazará</u> con estas {questions.length} preguntas (no se duplica).
                                 </p>
                             )}
                             {lookalike && (
-                                <p className="shrink-0 bg-orange-500/90 text-black font-bold rounded-lg px-3 py-2 text-sm">
+                                <p className="bg-orange-500/90 text-black font-bold rounded-lg px-3 py-2 text-sm">
                                     🤔 Ya tienes <b>{lookalike.name}</b>, muy parecido. Con este nombre se creará un tema <u>NUEVO</u> (quedarían los dos).{" "}
                                     <button type="button" className="underline cursor-pointer" onClick={() => setName(lookalike.name)}>
-                                        Usar "{lookalike.name}" y reemplazarlo
+                                        Usar &quot;{lookalike.name}&quot; y reemplazarlo
                                     </button>
                                 </p>
                             )}
-                            <div className="grid sm:grid-cols-2 gap-3 content-start flex-1 min-h-0">
-                                <label className="flex flex-col gap-1 text-sm">
-                                    Nombre del tema (la tarjeta)
-                                    <input className={input} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Mi Tema" autoFocus />
-                                </label>
-                                <label className="flex flex-col gap-1 text-sm">
-                                    Descripción corta
-                                    <input className={input} maxLength={120} value={tagline} onChange={(e) => setTagline(e.target.value)} placeholder="De qué va el tema" />
-                                </label>
+                            {uploadError && (
+                                <div className="bg-red-950/85 border border-red-400/70 rounded-lg px-3 py-2.5 text-xs space-y-1">
+                                    <div className="flex items-start justify-between gap-2">
+                                        <p className="font-bold text-red-200 text-sm">❌ {uploadError.title}</p>
+                                        <button type="button" onClick={() => setUploadError(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
+                                            ✕
+                                        </button>
+                                    </div>
+                                    <p>{uploadError.cause}</p>
+                                    {uploadError.tips.length > 0 && (
+                                        <ul className="list-disc ml-4 space-y-0.5 opacity-90">
+                                            {uploadError.tips.map((t, i) => (
+                                                <li key={i}>💡 {t}</li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    <p className="opacity-60 font-mono text-[11px]">Código: {uploadError.code}</p>
+                                </div>
+                            )}
+
+                            <div className="grid sm:grid-cols-2 gap-3 content-start">
+                                <div className="flex flex-col gap-1 text-sm">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <label htmlFor="tt-upload-name">Nombre del tema (la tarjeta)</label>
+                                        <span
+                                            className={`text-xs font-mono ${
+                                                nameLen > MAX_TOPIC_NAME_CHARS ? "text-red-300 font-bold" : nameLen === 0 ? "text-amber-200" : "opacity-70"
+                                            }`}
+                                        >
+                                            {nameLen}/{MAX_TOPIC_NAME_CHARS}
+                                        </span>
+                                    </div>
+                                    <input
+                                        id="tt-upload-name"
+                                        className={`${input} ${nameIssue ? "ring-2 ring-red-400" : ""}`}
+                                        value={name}
+                                        onChange={(e) => {
+                                            setName(e.target.value);
+                                            setUploadError(null);
+                                        }}
+                                        placeholder="Mi Tema"
+                                        autoFocus
+                                    />
+                                    {nameIssue && (
+                                        <div className="bg-red-950/60 border border-red-400/50 rounded-md px-2.5 py-1.5 text-xs space-y-1">
+                                            <p className="text-red-200 font-semibold">{nameIssue.message}</p>
+                                            {nameLen > MAX_TOPIC_NAME_CHARS && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setName(smartTrim(name, MAX_TOPIC_NAME_CHARS))}
+                                                    className="bg-yellow-300 text-black font-bold px-2 py-0.5 rounded cursor-pointer hover:bg-white"
+                                                >
+                                                    ✂️ Recortar a {MAX_TOPIC_NAME_CHARS} caracteres
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="flex flex-col gap-1 text-sm">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <label htmlFor="tt-upload-tagline">Descripción corta</label>
+                                        <span className={`text-xs font-mono ${taglineLen > MAX_TAGLINE_CHARS ? "text-red-300 font-bold" : "opacity-70"}`}>
+                                            {taglineLen}/{MAX_TAGLINE_CHARS}
+                                        </span>
+                                    </div>
+                                    <input
+                                        id="tt-upload-tagline"
+                                        className={`${input} ${taglineIssue ? "ring-2 ring-red-400" : ""}`}
+                                        value={tagline}
+                                        onChange={(e) => {
+                                            setTagline(e.target.value);
+                                            setUploadError(null);
+                                        }}
+                                        placeholder="De qué va el tema"
+                                    />
+                                    {taglineIssue && (
+                                        <div className="bg-red-950/60 border border-red-400/50 rounded-md px-2.5 py-1.5 text-xs space-y-1">
+                                            <p className="text-red-200 font-semibold">{taglineIssue.message}</p>
+                                            {taglineIssue.tip && <p className="opacity-85">💡 {taglineIssue.tip}</p>}
+                                            {taglineLen > MAX_TAGLINE_CHARS && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTagline(smartTrim(tagline, MAX_TAGLINE_CHARS))}
+                                                    className="bg-yellow-300 text-black font-bold px-2 py-0.5 rounded cursor-pointer hover:bg-white"
+                                                >
+                                                    ✂️ Recortar a {MAX_TAGLINE_CHARS} caracteres
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                        </>
+                        </div>
                     )}
 
                     {tab === "subidos" &&
@@ -248,14 +419,23 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
                                             <b>{t.name}</b>
                                             {t.tagline && <span className="block text-xs opacity-60 truncate">{t.tagline}</span>}
                                         </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => remove(t.id, t.name)}
-                                            className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
-                                            aria-label={`Borrar ${t.name}`}
-                                        >
-                                            🗑
-                                        </button>
+                                        <span className="flex items-center gap-2 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditingTopic(t)}
+                                                className="bg-white/15 hover:bg-yellow-300 hover:text-black font-semibold px-2.5 py-0.5 rounded-md text-xs cursor-pointer"
+                                            >
+                                                ✏️ Editar
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => remove(t.id, t.name)}
+                                                className="opacity-70 hover:opacity-100 cursor-pointer"
+                                                aria-label={`Borrar ${t.name}`}
+                                            >
+                                                🗑
+                                            </button>
+                                        </span>
                                     </li>
                                 ))}
                             </ul>
@@ -264,7 +444,7 @@ export default function UploadTopicModal({ onClose, onDeleted }: Props) {
 
                 {/* One contextual main action per tab, always visible */}
                 <div className="shrink-0 flex items-center justify-between gap-3 border-t border-white/15 pt-3">
-                    <p className="text-sm text-yellow-300 min-h-5 flex-1">{note}</p>
+                    <p className="text-sm text-yellow-300 min-h-5 flex-1 truncate">{note}</p>
                     {tab === "json" && (
                         <button
                             type="button"

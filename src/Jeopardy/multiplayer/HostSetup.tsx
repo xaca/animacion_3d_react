@@ -2,7 +2,8 @@ import gsap from "gsap";
 import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GROUPS, TOPICS } from "../topics";
 import { MOTION } from "./panelMode";
-import { asTopicInfo, useCustomTopics } from "./customTopics";
+import { useAllGroups } from "./customGroups";
+import { asTopicInfo, useCustomTopics, type CustomTopicDoc } from "./customTopics";
 import { toggleRoomDebug } from "./debugSwitch";
 import ProfileMenu, { type MenuItem } from "./ProfileMenu";
 import { activeExtras, applySettings, cleanRooms, EXTRA_INFO, extrasOf, listOldRooms, openRoom, topicLabel, type Room } from "./roomService";
@@ -16,8 +17,9 @@ import TeamsStep from "./setup/TeamsStep";
 import TopicStep from "./setup/TopicStep";
 import Tabs from "./Tabs";
 
-// Downloaded only when the teacher opens "📥 Subir tema (JSON)"
+// Downloaded only when the teacher opens the content manager or topic editor
 const UploadTopicModal = lazy(() => import("./setup/UploadTopicModal"));
+const TopicEditorModal = lazy(() => import("./setup/TopicEditorModal"));
 
 type Props = {
     room: Room;
@@ -36,11 +38,14 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
     const [last] = useState<LastSetup | null>(loadLastSetup);
     const [step, setStep] = useState(0);
     const [visited, setVisited] = useState<Set<number>>(() => new Set([0]));
-    const [uploading, setUploading] = useState(false);
-    // Built-in topics + the teacher's uploaded ones (custom_topics, live)
+    const [uploadModalTab, setUploadModalTab] = useState<"json" | "categorias" | "subidos" | null>(null);
+    const [editingTopic, setEditingTopic] = useState<CustomTopicDoc | null>(null);
+    // Built-in + teacher-created categories and topics (live)
+    const allGroups = useAllGroups();
     const custom = useCustomTopics();
     const allTopics = useMemo(() => [...TOPICS, ...custom.map(asTopicInfo)], [custom]);
     const [group, setGroup] = useState(() => TOPICS.find((t) => t.id === room.topic)?.group ?? GROUPS[0].id);
+    const activeGroup = allGroups.some((g) => g.id === group) ? group : allGroups[0].id;
     const [students, setStudents] = useState(() => last?.students ?? room.teams.length * room.maxTeamSize);
     // Never more "per team" than students (the calculator grays those sizes out)
     const [perTeam, setPerTeam] = useState(() =>
@@ -140,7 +145,9 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
 
     const confirmDrop = () => players.length === 0 || confirm(`${players.length} players will be disconnected. Continue?`);
     const menu: MenuItem[] = [
-        { label: "📥 Subir tema (JSON)", onClick: () => setUploading(true) },
+        { label: "📥 Subir tema (JSON)", onClick: () => setUploadModalTab("json") },
+        { label: "✏️ Editar temas", onClick: () => setUploadModalTab("subidos") },
+        { label: "🏷️ Categorías", onClick: () => setUploadModalTab("categorias") },
         { label: "🐞 Debug mode", on: room.debug === true, onClick: () => toggleRoomDebug(room.code, room.debug !== true), separatorBefore: true },
         { label: "🧹 Clean old rooms", onClick: () => void cleanOldRooms() },
         ...(players.length > 0 ? [{ label: "✨ Start over in a new room", onClick: () => confirmDrop() && onNewRoom() }] : []),
@@ -233,8 +240,9 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
                             />
                         )}
                         <CategoryStep
-                            group={group}
+                            group={activeGroup}
                             topic={room.topic}
+                            groups={allGroups}
                             topics={allTopics}
                             onPick={(g) => {
                                 setGroup(g);
@@ -243,7 +251,7 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
                         />
                     </>
                 )}
-                {step === 1 && <TopicStep room={room} group={group} topics={allTopics} onChangeGroup={() => goTo(0)} />}
+                {step === 1 && <TopicStep room={room} group={activeGroup} groups={allGroups} topics={allTopics} onChangeGroup={() => goTo(0)} />}
                 {step === 2 && <GameStep room={room} />}
                 {step === 3 && <ExtrasStep room={room} />}
                 {step === 4 && <TeamsStep room={room} students={students} perTeam={perTeam} onCalc={calc} />}
@@ -266,9 +274,21 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
                     </button>
                 )}
             </footer>
-            {uploading && (
+            {uploadModalTab !== null && (
                 <Suspense fallback={null}>
-                    <UploadTopicModal onClose={() => setUploading(false)} />
+                    <UploadTopicModal
+                        initialTab={uploadModalTab}
+                        onClose={() => setUploadModalTab(null)}
+                        onEditTopic={(t) => {
+                            setUploadModalTab(null);
+                            setEditingTopic(t);
+                        }}
+                    />
+                </Suspense>
+            )}
+            {editingTopic !== null && (
+                <Suspense fallback={null}>
+                    <TopicEditorModal key={editingTopic.id} topic={editingTopic} onClose={() => setEditingTopic(null)} />
                 </Suspense>
             )}
         </div>

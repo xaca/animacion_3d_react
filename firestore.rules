@@ -37,6 +37,20 @@ service cloud.firestore {
       allow delete: if id.matches('^custom-.*');
     }
 
+    // Teacher-created top-level Jeopardy categories (custom_groups/{id}).
+    // Assumed data model:
+    //   - id: string (required, matches doc ID '^custom-[a-z0-9-]+$', 8..30 chars; aligns with isCustomTopic d.group <= 30)
+    //   - emoji: string (required, 1..8 chars)
+    //   - name: string (required, 1..30 chars)
+    //   - createdAt: number (required, epoch ms)
+    // Same trust model as custom_topics: public read, shape-validated writes limited to `custom-` IDs (UI sits behind host PIN).
+    match /custom_groups/{id} {
+      allow read: if true;
+      allow create, update: if id.matches('^custom-[a-z0-9-]+$') && id.size() <= 30
+        && isCustomGroup(request.resource.data) && request.resource.data.id == id;
+      allow delete: if id.matches('^custom-.*');
+    }
+
     // TingoTango rooms (src/TingoTango): same open-room model as Jeopardy, own collection
     match /tingo_rooms/{code} {
       allow read, delete: if true;
@@ -97,6 +111,15 @@ service cloud.firestore {
         && d.tagline is string && d.tagline.size() <= 120
         && d.group is string && d.group.size() <= 30
         && d.isNew is bool && d.createdAt is number;
+    }
+
+    function isCustomGroup(d) {
+      return d.keys().hasOnly(['id', 'emoji', 'name', 'createdAt'])
+        && d.keys().hasAll(['id', 'emoji', 'name', 'createdAt'])
+        && d.id is string && d.id.size() > 7 && d.id.size() <= 30
+        && d.emoji is string && d.emoji.size() >= 1 && d.emoji.size() <= 8
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 30
+        && d.createdAt is number;
     }
 
     function isTingoCustomTopic(d) {

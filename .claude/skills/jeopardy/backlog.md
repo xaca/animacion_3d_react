@@ -93,7 +93,7 @@ teams, countdown, podium). Roughly ordered by value for a classroom.
 
 - More questions per level (currently 2 per level per category), so games repeat less.
 - More topics (Prepositions, False Friends for Spanish speakers, Pronunciation, more Java: arrays/OOP).
-- Let the teacher edit questions without code: an editor page writing to Firestore (needs auth + rules for writes).
+- **Planned (2026-12-02) — Content Manager, Custom Categories & Smart Upload Error Feedback**: Full 5-milestone plan saved in [docs/plans/content-manager-and-upload-feedback.md](../../../docs/plans/content-manager-and-upload-feedback.md) (structured validation + fix tips, custom `custom_groups` CRUD, in-app topic/question reviewer & editor, TingoTango parity, and optional `firebase-admin` / Firebase Auth upgrade).
 
 ## Code cleanups
 
