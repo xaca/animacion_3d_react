@@ -2,31 +2,40 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "rea
 import LocalGame from "./LocalGame";
 import HomeScreen from "./multiplayer/HomeScreen";
 import HostGame from "./multiplayer/HostGame";
-import HostLogin from "./multiplayer/HostLogin";
 import JoinScreen from "./multiplayer/JoinScreen";
 import PlayerGame from "./multiplayer/PlayerGame";
 import { localDebug } from "./multiplayer/debug";
-import { isHostUnlocked, lockHost } from "./multiplayer/hostAuth";
+import TeacherGate from "./account/TeacherGate";
+import { signOutUser } from "./account/session";
 import { createRoom } from "./multiplayer/roomService";
 import { Message } from "./multiplayer/ui";
 
 // Per-device debug window (?debug=1, fallback for the teacher's console): downloaded only then
 const DebugPanel = lazy(() => import("./multiplayer/DebugPanel"));
+// Teacher/admin dashboards: never downloaded by the players' phones
+const TeacherPanel = lazy(() => import("./account/TeacherPanel"));
+const AdminPanel = lazy(() => import("./account/AdminPanel"));
 
 // Each screen has its own URL:
 //   /             home (choose a mode)
 //   /local        one-screen game
 //   /join         join form (/join?code=ABCD from the QR prefills the code)
-//   /host         creates a room and goes to its setup (host PIN required)
-//   /host/ABCD    host view of room ABCD (host PIN required)
+//   /host         creates a room and goes to its setup (teacher login required)
+//   /host/ABCD    host view of room ABCD (teacher login required)
 //   /play/ABCD    player view of room ABCD
+//   /panel        teacher dashboard (my topics, uploads, categories)
+//   /admin        admin dashboard (review, teachers, invitations, content, rooms)
+//   /invite       landing page of an invitation link (/invite?email=…)
 type View =
     | { kind: "home" }
     | { kind: "local" }
     | { kind: "join"; code: string }
     | { kind: "host-new" }
     | { kind: "host"; code: string }
-    | { kind: "player"; code: string; playerId: string | null };
+    | { kind: "player"; code: string; playerId: string | null }
+    | { kind: "panel" }
+    | { kind: "admin" }
+    | { kind: "invite"; email: string };
 
 // sessionStorage is per tab, so each tab can be a different player and survives a refresh
 const playerKey = (code: string) => `jeopardy-player:${code}`;
@@ -46,6 +55,9 @@ function viewFromPath(url: string): View {
     if (first === "join") return { kind: "join", code: (new URLSearchParams(query).get("code") ?? "").toUpperCase() };
     if (first === "host") return code ? { kind: "host", code: code.toUpperCase() } : { kind: "host-new" };
     if (first === "play" && code) return { kind: "player", code: code.toUpperCase(), playerId: readPlayerId(code.toUpperCase()) };
+    if (first === "panel") return { kind: "panel" };
+    if (first === "admin") return { kind: "admin" };
+    if (first === "invite") return { kind: "invite", email: (new URLSearchParams(query).get("email") ?? "").trim().toLowerCase() };
     return { kind: "home" };
 }
 
@@ -64,7 +76,6 @@ export default function Jeopardy() {
 
 function Screens(): ReactNode {
     const [view, setView] = useState<View>(() => viewFromPath(location.pathname + location.search));
-    const [hostUnlocked, setHostUnlocked] = useState(isHostUnlocked);
 
     // Browser back/forward buttons
     useEffect(() => {
@@ -97,26 +108,56 @@ function Screens(): ReactNode {
     }
 
     function logout() {
-        lockHost();
-        setHostUnlocked(false);
+        void signOutUser();
     }
+
+    const loading = <Message text="Cargando…" />;
 
     switch (view.kind) {
         case "home":
-            return <HomeScreen onHost={() => go("/host")} onJoin={() => go("/join")} />;
+            return <HomeScreen onHost={() => go("/host")} onJoin={() => go("/join")} onPanel={() => go("/panel")} />;
         case "local":
             return <LocalGame />;
         case "join":
             return <JoinScreen initialCode={view.code} onBack={goHome} onJoined={joined} />;
         case "host-new":
-            if (!hostUnlocked) return <HostLogin onUnlock={() => setHostUnlocked(true)} onBack={goHome} />;
             // replace: the back button must not land on /host and create another room
-            return <NewRoom onCreated={(code) => go(`/host/${code}`, true)} onFailed={goHome} />;
+            return <TeacherGate onBack={goHome}>{() => <NewRoom onCreated={(code) => go(`/host/${code}`, true)} onFailed={goHome} />}</TeacherGate>;
         case "host":
-            if (!hostUnlocked) return <HostLogin onUnlock={() => setHostUnlocked(true)} onBack={goHome} />;
             // replace: "New room" swaps rooms; back must not return to the deleted one
             return (
-                <HostGame key={view.code} code={view.code} onExit={goHome} onLogout={logout} onNewRoom={(code) => go(`/host/${code}`, true)} />
+                <TeacherGate onBack={goHome}>
+                    {() => (
+                        <HostGame key={view.code} code={view.code} onExit={goHome} onLogout={logout} onNewRoom={(code) => go(`/host/${code}`, true)} />
+                    )}
+                </TeacherGate>
+            );
+        case "panel":
+            return (
+                <TeacherGate onBack={goHome}>
+                    {(account) => (
+                        <Suspense fallback={loading}>
+                            <TeacherPanel account={account} onHost={() => go("/host")} onAdmin={() => go("/admin")} onHome={goHome} />
+                        </Suspense>
+                    )}
+                </TeacherGate>
+            );
+        case "admin":
+            return (
+                <TeacherGate onBack={goHome} requireAdmin>
+                    {(account) => (
+                        <Suspense fallback={loading}>
+                            <AdminPanel account={account} onPanel={() => go("/panel")} onHome={goHome} />
+                        </Suspense>
+                    )}
+                </TeacherGate>
+            );
+        case "invite":
+            // Signing in with the invited Google account accepts the invitation (session.ts); then the panel
+            return (
+                <TeacherGate onBack={goHome} invitedEmail={view.email || undefined}>
+                    {() => <Redirect to={() => go("/panel", true)} />}
+                </TeacherGate>
             );
         case "player": {
             // Opening /play/CODE without having joined from this tab: send them to the join form
@@ -141,4 +182,15 @@ function NewRoom({ onCreated, onFailed }: { onCreated: (code: string) => void; o
         });
     }, [onCreated, onFailed]);
     return <Message text="Creating your room…" />;
+}
+
+// Runs a navigation once after render (the invitation link lands on the panel once signed in)
+function Redirect({ to }: { to: () => void }) {
+    const done = useRef(false);
+    useEffect(() => {
+        if (done.current) return;
+        done.current = true;
+        to();
+    }, [to]);
+    return <Message text="Cargando…" />;
 }

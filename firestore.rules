@@ -2,12 +2,53 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ----- Accounts ---------------------------------------------------------------
+    // admins/{uid}: created ONLY by hand in the Firebase Console. The app may read its own.
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // invites/{emailLowercase}: written by the admin; the invited person reads theirs and
+    // accepts it on the first Google login (status pending -> accepted, nothing else).
+    match /invites/{email} {
+      allow read: if isAdmin() || (signedIn() && authEmail() == email);
+      allow create, update: if isAdmin() && isInvite(request.resource.data) && request.resource.data.email == email;
+      allow update: if signedIn() && authEmail() == email
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedUid'])
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.acceptedUid == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // users/{uid}: the teacher account, created on the first login from a pending invite
+    // (or by an admin for themselves). Only the admin changes autoApprove/status.
+    match /users/{uid} {
+      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create: if signedIn() && request.auth.uid == uid && isUser(request.resource.data)
+        && request.resource.data.uid == uid && request.resource.data.email == authEmail()
+        && request.resource.data.status == 'active'
+        && (isAdmin() || (pendingInviteFor(authEmail())
+            && request.resource.data.autoApprove == getInvite(authEmail()).autoApprove));
+      allow update: if (isAdmin() && isUser(request.resource.data))
+        || (signedIn() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photoURL', 'lastLoginAt']));
+      allow delete: if isAdmin();
+    }
+
     // Jeopardy rooms: rooms/{code}, where code is 4 capital letters (see roomService.ts).
-    // There is no login, so anyone with the code can play in the room.
+    // Only an active teacher opens a room (hostUid = them); players need no login and
+    // update the room with the code. Deleting: the host teacher or an admin.
     match /rooms/{code} {
-      allow read, delete: if true;
-      allow create: if code.matches('^[A-Z]{4}$') && isRoom(request.resource.data) && request.resource.data.code == code;
-      allow update: if isRoom(request.resource.data) && request.resource.data.code == code;
+      allow read: if true;
+      allow delete: if isAdmin() || (signedIn() && resource.data.get('hostUid', '') == request.auth.uid);
+      allow create: if isTeacher() && code.matches('^[A-Z]{4}$') && isRoom(request.resource.data) && request.resource.data.code == code
+        && request.resource.data.hostUid == request.auth.uid;
+      allow update: if isRoom(request.resource.data) && request.resource.data.code == code
+        && request.resource.data.get('hostUid', '') == resource.data.get('hostUid', '');
 
       // Debug reports (teacher's 🐞 console): one per phone while room.debug is on.
       // Test data only; deleted when debug is turned off or the room is closed.
@@ -21,34 +62,40 @@ service cloud.firestore {
     }
 
     // Question bank. The seeded content (ids without prefix) is read-only and uploaded by
-    // scripts/seed-questions.ts with the rules dance. The in-app JSON uploader may write
-    // ONLY `custom-` docs with a strict shape — the official bank stays locked.
+    // scripts/seed-questions.ts with firebase-admin (rules don't apply to it). Teachers write
+    // ONLY `custom-` docs they own (ownerUid); the admin writes any `custom-` doc.
     match /questions/{id} {
       allow read: if true;
-      allow create, update: if id.matches('^custom-.*') && isCustomQuestion(request.resource.data);
-      allow delete: if id.matches('^custom-.*');
+      allow create: if id.matches('^custom-.*') && isCustomQuestion(request.resource.data) && ownsNew();
+      allow update: if id.matches('^custom-.*') && isCustomQuestion(request.resource.data) && ownsBoth();
+      allow delete: if id.matches('^custom-.*') && ownsExisting();
     }
 
-    // Cards of the teacher-uploaded topics (📥 Subir tema JSON). Same trust model as the
-    // rooms: shape-validated, writable by the app (the UI sits behind the host PIN).
+    // Cards of the teacher-uploaded topics. Visible to everyone once approved; pending and
+    // rejected ones only to their owner and the admin. A teacher without autoApprove can
+    // only write status 'pending'; reviewing (approved/rejected) is the admin's.
     match /custom_topics/{id} {
-      allow read: if true;
-      allow create, update: if id.matches('^custom-.*') && isCustomTopic(request.resource.data) && request.resource.data.id == id;
-      allow delete: if id.matches('^custom-.*');
+      allow read: if resource == null || resource.data.get('status', '') == 'approved'
+        || (signedIn() && resource.data.get('ownerUid', '') == request.auth.uid) || isAdmin();
+      allow create: if id.matches('^custom-.*') && isCustomTopic(request.resource.data) && request.resource.data.id == id
+        && ownsNew() && statusAllowed(request.resource.data);
+      allow update: if id.matches('^custom-.*') && isCustomTopic(request.resource.data) && request.resource.data.id == id
+        && ownsBoth() && statusAllowed(request.resource.data);
+      allow delete: if id.matches('^custom-.*') && ownsExisting();
     }
 
-    // Teacher-created top-level Jeopardy categories (custom_groups/{id}).
-    // Assumed data model:
-    //   - id: string (required, matches doc ID '^custom-[a-z0-9-]+$', 8..30 chars; aligns with isCustomTopic d.group <= 30)
-    //   - emoji: string (required, 1..8 chars)
-    //   - name: string (required, 1..30 chars)
-    //   - createdAt: number (required, epoch ms)
-    // Same trust model as custom_topics: public read, shape-validated writes limited to `custom-` IDs (UI sits behind host PIN).
+    // Teacher-created top-level Jeopardy categories (custom_groups/{id}): same ownership
+    // and approval model as custom_topics.
     match /custom_groups/{id} {
-      allow read: if true;
-      allow create, update: if id.matches('^custom-[a-z0-9-]+$') && id.size() <= 30
-        && isCustomGroup(request.resource.data) && request.resource.data.id == id;
-      allow delete: if id.matches('^custom-.*');
+      allow read: if resource == null || resource.data.get('status', '') == 'approved'
+        || (signedIn() && resource.data.get('ownerUid', '') == request.auth.uid) || isAdmin();
+      allow create: if id.matches('^custom-[a-z0-9-]+$') && id.size() <= 30
+        && isCustomGroup(request.resource.data) && request.resource.data.id == id
+        && ownsNew() && statusAllowed(request.resource.data);
+      allow update: if id.matches('^custom-[a-z0-9-]+$') && id.size() <= 30
+        && isCustomGroup(request.resource.data) && request.resource.data.id == id
+        && ownsBoth() && statusAllowed(request.resource.data);
+      allow delete: if id.matches('^custom-.*') && ownsExisting();
     }
 
     // TingoTango rooms (src/TingoTango): same open-room model as Jeopardy, own collection
@@ -88,15 +135,68 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // ----- Account helpers -----------------------------------------------------------
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function me() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isTeacher() {
+      return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().status == 'active';
+    }
+    function getInvite(email) {
+      return get(/databases/$(database)/documents/invites/$(email)).data;
+    }
+    function pendingInviteFor(email) {
+      return exists(/databases/$(database)/documents/invites/$(email)) && getInvite(email).status == 'pending';
+    }
+    // New doc: an active teacher writing it as theirs, or the admin
+    function ownsNew() {
+      return isAdmin() || (isTeacher() && request.resource.data.ownerUid == request.auth.uid);
+    }
+    // Existing doc kept by its owner (ownership can't move), or the admin
+    function ownsBoth() {
+      return isAdmin() || (isTeacher() && resource.data.get('ownerUid', '') == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid);
+    }
+    function ownsExisting() {
+      return isAdmin() || (isTeacher() && resource.data.get('ownerUid', '') == request.auth.uid);
+    }
+    // 'approved' only by the admin or an autoApprove teacher; 'rejected' only by the admin
+    function statusAllowed(d) {
+      return d.status == 'pending' || isAdmin() || (d.status == 'approved' && me().autoApprove == true);
+    }
+
+    function isInvite(d) {
+      return d.keys().hasOnly(['email', 'autoApprove', 'status', 'invitedBy', 'invitedByName', 'note', 'createdAt', 'acceptedAt', 'acceptedUid'])
+        && d.keys().hasAll(['email', 'autoApprove', 'status', 'invitedBy', 'createdAt'])
+        && d.email is string && d.email.size() <= 120 && d.autoApprove is bool
+        && d.status in ['pending', 'accepted', 'revoked'] && d.createdAt is number;
+    }
+
+    function isUser(d) {
+      return d.keys().hasOnly(['uid', 'email', 'name', 'photoURL', 'autoApprove', 'status', 'invitedBy', 'createdAt', 'lastLoginAt'])
+        && d.keys().hasAll(['uid', 'email', 'name', 'autoApprove', 'status', 'createdAt'])
+        && d.name is string && d.name.size() <= 100 && d.autoApprove is bool
+        && d.status in ['active', 'disabled'];
+    }
+
     function isRoom(data) {
       return data.keys().hasOnly(['code', 'version', 'createdAt', 'status', 'teams', 'board', 'activeTile', 'answers', 'players',
           'topic', 'topicName', 'timerSeconds', 'maxTeamSize', 'startSeconds', 'readSeconds', 'startsAt', 'readEndsAt', 'optionsAt',
-          'questionEndsAt', 'revealed', 'debug', 'extras', 'effects', 'playedCount', 'rev', 'boardSize', 'gameMinutes', 'gameEndsAt'])
+          'questionEndsAt', 'revealed', 'debug', 'extras', 'effects', 'playedCount', 'rev', 'boardSize', 'gameMinutes', 'gameEndsAt', 'hostUid'])
         && data.status in ['setup', 'lobby', 'board', 'question', 'end'];
     }
 
     function isCustomQuestion(d) {
-      return d.keys().hasOnly(['topic', 'category', 'level', 'question', 'code', 'answer', 'wrong'])
+      return d.keys().hasOnly(['topic', 'category', 'level', 'question', 'code', 'answer', 'wrong', 'ownerUid'])
         && d.topic is string && d.topic.matches('^custom-.*')
         && d.category is string && d.category.size() <= 60
         && d.level is int && d.level >= 1 && d.level <= 5
@@ -105,8 +205,15 @@ service cloud.firestore {
         && d.wrong is list && d.wrong.size() == 3;
     }
 
+    // Review fields shared by custom topics and groups
+    function reviewOk(d) {
+      return d.ownerUid is string && d.status in ['pending', 'approved', 'rejected'];
+    }
+
     function isCustomTopic(d) {
-      return d.keys().hasOnly(['id', 'name', 'tagline', 'group', 'isNew', 'createdAt'])
+      return d.keys().hasOnly(['id', 'name', 'tagline', 'group', 'isNew', 'createdAt',
+            'ownerUid', 'ownerName', 'status', 'reviewedBy', 'reviewedAt', 'rejectReason', 'updatedAt'])
+        && reviewOk(d)
         && d.id is string && d.name is string && d.name.size() > 0 && d.name.size() <= 60
         && d.tagline is string && d.tagline.size() <= 120
         && d.group is string && d.group.size() <= 30
@@ -114,7 +221,9 @@ service cloud.firestore {
     }
 
     function isCustomGroup(d) {
-      return d.keys().hasOnly(['id', 'emoji', 'name', 'createdAt'])
+      return d.keys().hasOnly(['id', 'emoji', 'name', 'createdAt',
+            'ownerUid', 'ownerName', 'status', 'reviewedBy', 'reviewedAt', 'rejectReason', 'updatedAt'])
+        && reviewOk(d)
         && d.keys().hasAll(['id', 'emoji', 'name', 'createdAt'])
         && d.id is string && d.id.size() > 7 && d.id.size() <= 30
         && d.emoji is string && d.emoji.size() >= 1 && d.emoji.size() <= 8

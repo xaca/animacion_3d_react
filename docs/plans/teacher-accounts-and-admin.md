@@ -1,6 +1,6 @@
 # Plan: Teacher Accounts, Invitations, Approval & Admin Dashboard
 
-Status: **Proposed (2026-12-08)**, waiting for approval. This plan replaces Milestone 5B of
+Status: **Built and tested on the emulators (2026-12-08); rollout pending.** See §8 for the checklist.
 [content-manager-and-upload-feedback.md](content-manager-and-upload-feedback.md). Milestone 5A (`firebase-admin` seed scripts)
 is still optional and is listed at the end (M-G).
 
@@ -182,3 +182,27 @@ written in the code, and adding or removing an admin needs no deploy.
 3. **Room deletion:** locked to the host teacher or the admin. The clean scripts use `firebase-admin` (M-G). **Decided.**
 4. **M-F (EmailJS) and M-G (admin seed scripts):** both included. **Decided.**
 5. **Separating the games:** two repos and two Firebase projects, done first (M-0). **Decided.**
+
+## 8. Status and rollout checklist (updated 2026-12-08)
+
+### Done (code, not deployed, not committed)
+| Item | Jeopardy (this repo) | TingoTango (`../tingo-tango`) |
+|---|---|---|
+| M-0 new repo + project config | — | ✅ builds, own rules, `tingotango-c2f90` |
+| M-A Google login, PIN removed | ✅ | ✅ |
+| M-B invitations + share panel | ✅ | ✅ |
+| M-C ownership, approval, adopt legacy | ✅ | ✅ |
+| M-D teacher panel `/panel` | ✅ | ✅ |
+| M-E admin panel `/admin` | ✅ | ✅ |
+| M-F EmailJS (optional, needs keys) | ✅ code | ✅ code |
+| M-G firebase-admin seed/clean | ✅ | ✅ + `npm run migrate` |
+| Tests on emulators | ✅ `test:rules`, `test:jeopardy` | ✅ `test:rules` (47/47), `test` |
+
+### Rollout (in order)
+1. [x] Google sign-in enabled in both Firebase projects (user, 2026-12-08).
+2. [ ] Commit both repos (needs user OK).
+3. [ ] Jeopardy: `npm run deploy` (site + rules) → sign in → create `admins/{UID}` in the Console → `/admin` → Mantenimiento → adopt content. Hosting is blocked for everyone until `admins/{UID}` exists.
+4. [ ] TingoTango: key moved out of Downloads; `GOOGLE_APPLICATION_CREDENTIALS` set; `firebase login:use` with the account that owns `tingotango-c2f90`; `npm run migrate` → `npm run deploy` → admin doc → adopt.
+5. [ ] User checks the new TingoTango site (later).
+6. [ ] Then: remove `src/TingoTango`, the `/tingo` route, tingo scripts and `tingo_*` rules from this repo; delete the old `tingo_*` data in `jeopardy-76b82`.
+7. [ ] Optional: EmailJS Service ID, Template ID and Public Key in `.env.local` (both repos). The EmailJS account password is never needed.

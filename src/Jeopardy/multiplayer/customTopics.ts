@@ -1,6 +1,8 @@
-import { collection, doc, getDocs, onSnapshot, query, updateDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteField, doc, getDocs, query, updateDoc, where, writeBatch } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import { db } from "../../lib/firebase";
+import { isFree, isMine, nextStatus, ownerFields, ownerTag, watchVisible, type ReviewFields, type ReviewStatus } from "../account/ownership";
+import { currentAccount } from "../account/session";
 import {
     LEVELS_PER_CATEGORY,
     MAX_CATEGORY_CHARS,
@@ -23,7 +25,7 @@ import type { TopicInfo } from "../topics";
 // Firestore rules let the browser write — so loadQuestions/buildBoardFrom need no changes
 // and the seeded bank stays locked. The topic cards live in `custom_topics`.
 
-export type CustomTopicDoc = {
+export type CustomTopicDoc = ReviewFields & {
     id: string; // custom-<slug>
     name: string;
     tagline: string;
@@ -37,6 +39,7 @@ const questionsCol = () => collection(db, "questions");
 
 // One shared listener feeding every host screen; starts on first use and stays on
 // (the collection is tiny). Phones never subscribe: they read the name from the room.
+// It sees what the rules let this account see (approved + mine; everything for the admin).
 let cache: CustomTopicDoc[] = [];
 let started = false;
 const listeners = new Set<() => void>();
@@ -44,19 +47,16 @@ const listeners = new Set<() => void>();
 function ensureListening() {
     if (started) return;
     started = true;
-    onSnapshot(
-        topicsCol(),
-        (snap) => {
-            cache = snap.docs
-                .map((d) => d.data() as CustomTopicDoc)
-                .sort((a, b) => b.createdAt - a.createdAt);
-            for (const l of listeners) l();
-        },
-        (e) => console.warn("Could not read custom topics", e)
-    );
+    watchVisible<CustomTopicDoc>("custom_topics", (docs) => {
+        cache = docs.sort((a, b) => b.createdAt - a.createdAt);
+        for (const l of listeners) l();
+    });
 }
 
-// The uploaded topics, newest first (host screens only)
+// Topics anyone may play: approved ones, plus my own pending ones (to test them)
+export const isPlayable = (t: CustomTopicDoc) => (t.status ?? "approved") === "approved" || isMine(t);
+
+// Every topic this account sees, newest first (host screens only). Filter with isPlayable for game setup.
 export function useCustomTopics(): CustomTopicDoc[] {
     const [topics, setTopics] = useState(cache);
     useEffect(() => {
@@ -79,6 +79,24 @@ export const customTopicId = (nameOrId: string) => {
     const clean = slug(stripped) || "tema";
     return `custom-${clean}`;
 };
+
+// The id an upload by this account will use: the plain id, unless another teacher already
+// owns a topic with it (then the id gets this teacher's tag, so nobody overwrites anybody)
+export function uploadTargetId(nameOrId: string): string {
+    const id = customTopicId(nameOrId);
+    const a = currentAccount();
+    const taken = cache.find((t) => t.id === id);
+    if (!a || a.isAdmin || !taken || isMine(taken, a)) return id;
+    return customTopicId(`${id}-${ownerTag(a)}`);
+}
+
+async function resolveUploadId(nameOrId: string): Promise<string> {
+    const id = uploadTargetId(nameOrId);
+    const a = currentAccount();
+    if (!a || a.isAdmin || cache.some((t) => t.id === id)) return id;
+    // Not in my list: free, or hidden by the rules (someone else's pending topic)
+    return (await isFree(doc(topicsCol(), id))) ? id : customTopicId(`${id}-${ownerTag(a)}`);
+}
 
 export type UploadMeta = { name: string; tagline: string; group: string; isNew: boolean };
 
@@ -191,8 +209,11 @@ async function deleteDocsInChunks(refs: ReturnType<typeof doc>[]) {
 // Uploads (or replaces) one topic: deletes the previous docs of that topic id, then
 // writes the questions and the card in a batch. Content must be validated first
 // (analyzeTopicUpload / validateTopic) — the rules also reject malformed or non-custom docs.
-export async function uploadTopic(content: UploadTopicContent, meta: UploadMeta): Promise<{ id: string; count: number }> {
-    const id = customTopicId(content.id || meta.name);
+export async function uploadTopic(content: UploadTopicContent, meta: UploadMeta): Promise<{ id: string; count: number; status: ReviewStatus }> {
+    const id = await resolveUploadId(content.id || meta.name);
+    const existing = cache.find((t) => t.id === id);
+    const owner = ownerFields(existing);
+    const status = nextStatus(existing);
 
     // Old docs out first (their own batch: deletes + writes could pass the 500-op cap)
     const old = await getDocs(query(questionsCol(), where("topic", "==", id)));
@@ -213,30 +234,68 @@ export async function uploadTopic(content: UploadTopicContent, meta: UploadMeta)
                     answer: qa.answer,
                     wrong: qa.wrong,
                     ...(qa.code ? { code: qa.code } : {}),
+                    ownerUid: owner.ownerUid,
                 });
                 count++;
             })
         );
     }
-    const card: CustomTopicDoc = { id, name: meta.name, tagline: meta.tagline, group: meta.group, isNew: meta.isNew, createdAt: Date.now() };
+    const now = Date.now();
+    const card: CustomTopicDoc = {
+        id,
+        name: meta.name,
+        tagline: meta.tagline,
+        group: meta.group,
+        isNew: meta.isNew,
+        createdAt: existing?.createdAt ?? now,
+        ...owner,
+        status,
+        updatedAt: now,
+    };
     batch.set(doc(topicsCol(), id), card);
     await batch.commit();
-    return { id, count };
+    return { id, count, status };
+}
+
+// Every edit carries owner + status: a teacher's edit of approved content goes back to review
+function editFields(id: string) {
+    const existing = cache.find((t) => t.id === id);
+    const status = nextStatus(existing);
+    return {
+        ...ownerFields(existing),
+        status,
+        updatedAt: Date.now(),
+        ...(status !== "rejected" ? { rejectReason: deleteField() } : {}),
+    };
 }
 
 // Updates only the topic card metadata (no question rewrites)
-export async function updateCustomTopicMeta(id: string, meta: UploadMeta) {
+export async function updateCustomTopicMeta(id: string, meta: UploadMeta): Promise<ReviewStatus> {
+    const fields = editFields(id);
     await updateDoc(doc(topicsCol(), id), {
         name: meta.name,
         tagline: meta.tagline,
         group: meta.group,
         isNew: meta.isNew,
+        ...fields,
     });
+    return fields.status;
 }
 
 // The ✨ badge on/off, no deploys involved
 export async function setTopicIsNew(id: string, isNew: boolean) {
-    await updateDoc(doc(topicsCol(), id), { isNew });
+    await updateDoc(doc(topicsCol(), id), { isNew, ...editFields(id) });
+}
+
+// Admin review: approve, or reject with a reason the teacher sees
+export async function reviewCustomTopic(id: string, decision: "approved" | "rejected", reason = "") {
+    const me = currentAccount();
+    await updateDoc(doc(topicsCol(), id), {
+        status: decision,
+        reviewedBy: me?.uid ?? "",
+        reviewedAt: Date.now(),
+        rejectReason: decision === "rejected" && reason.trim() ? reason.trim().slice(0, 300) : deleteField(),
+    });
 }
 
 // Removes the topic card and all its questions

@@ -1,5 +1,6 @@
 import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, runTransaction, setDoc } from "firebase/firestore";
-import { db } from "../../lib/firebase";
+import { auth, db } from "../../lib/firebase";
+import { currentAccount } from "../account/session";
 import { allUsed, markUsed, shuffle, type Category } from "../questions";
 import { buildBoardFrom, loadQuestions } from "../questionService";
 import { TOPICS } from "../topics";
@@ -109,6 +110,7 @@ export type Room = {
     effects?: Effect[]; // 🃏 power-ups declared for the current question; cleared with the answers
     playedCount?: number; // closed questions this game, the power-up recharge clock. Missing = 0
     rev?: number; // +1 on every write (mutate); devices keep the copy with the highest rev. Missing = 0
+    hostUid?: string; // the teacher who opened the room (firestore.rules); missing on rooms before accounts
 };
 
 export const TIMER_CHOICES = [15, 20, 30];
@@ -337,8 +339,12 @@ function newTeams(count: number, existing: Team[]): Team[] {
 export async function createRoom(): Promise<string> {
     let code = randomId(4, CODE_LETTERS);
     while ((await getDoc(roomRef(code))).exists()) code = randomId(4, CODE_LETTERS);
+    // The rules let only an active teacher open a room, stamped with their uid
+    const hostUid = auth.currentUser?.uid;
+    if (!hostUid) throw new Error("Sign in as a teacher to open a room");
     await setDoc(roomRef(code), {
         code,
+        hostUid,
         version: APP_VERSION,
         createdAt: Date.now(),
         status: "setup",
@@ -365,13 +371,16 @@ export async function createRoom(): Promise<string> {
     return code;
 }
 
-export type OldRoom = { code: string; createdAt?: number };
+export type OldRoom = { code: string; createdAt?: number; hostUid?: string };
 
-// Every room except `keep`: past games left behind when a host closed the tab.
-// Cleaning them never touches the question bank, which is its own collection.
+// Every room except `keep`: past games left behind when a host closed the tab. A teacher
+// may delete only their own rooms (rules); the admin any. Never touches the question bank.
 export async function listOldRooms(keep: string): Promise<OldRoom[]> {
     const snap = await getDocs(collection(db, "rooms"));
-    return snap.docs.map((d) => ({ code: d.id, createdAt: (d.data() as Room).createdAt })).filter((r) => r.code !== keep);
+    const me = currentAccount();
+    return snap.docs
+        .map((d) => ({ code: d.id, createdAt: (d.data() as Room).createdAt, hostUid: (d.data() as Room).hostUid }))
+        .filter((r) => r.code !== keep && (!me || me.isAdmin || r.hostUid === me.uid));
 }
 
 // Deletes exactly the given rooms (debug reports included via deleteRoom)

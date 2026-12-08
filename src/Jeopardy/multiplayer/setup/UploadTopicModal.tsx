@@ -29,16 +29,19 @@ import {
 } from "../customGroups";
 import {
     cloneBuiltInTopicToCustom,
-    customTopicId,
     deleteCustomTopic,
     explainFirebaseError,
     setTopicIsNew,
+    uploadTargetId,
     uploadTopic,
     useCustomTopics,
     type CustomTopicDoc,
     type ExplainedFirebaseError,
 } from "../customTopics";
 import Tabs from "../Tabs";
+import { canEdit, isMine } from "../../account/ownership";
+import { useAccount } from "../../account/session";
+import StatusBadge from "../../account/StatusBadge";
 
 // "Variables C#" and "C# Variables" are the same words in another order: same token set
 // → almost surely the same topic typed differently (would create a duplicate)
@@ -126,7 +129,10 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
     const [builtInFilter, setBuiltInFilter] = useState("");
     const [cloningId, setCloningId] = useState<string | null>(null);
 
-    const uploaded = useCustomTopics();
+    const account = useAccount();
+    const visibleTopics = useCustomTopics();
+    // 📚 Subidos lists my topics (the admin: everyone's); others' approved ones are only playable
+    const uploaded = useMemo(() => visibleTopics.filter((t) => account?.isAdmin || isMine(t, account)), [visibleTopics, account]);
     const customGroups = useCustomGroups();
     const allGroups = useAllGroups();
 
@@ -309,7 +315,7 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
         setUploadError(null);
         setNote("");
         try {
-            const copy = await cloneBuiltInTopicToCustom(source, new Set(uploaded.map((t) => t.id)));
+            const copy = await cloneBuiltInTopicToCustom(source, new Set(visibleTopics.map((t) => t.id)));
             setNote(`✅ "${copy.name}" duplicado para editar`);
             if (onEditTopic) onEditTopic(copy);
         } catch (e) {
@@ -329,7 +335,11 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
         const cleanTagline = tagline.trim();
         try {
             const result = await uploadTopic(content, { name: cleanName, tagline: cleanTagline, group: safeGroup, isNew });
-            setNote(`✅ "${cleanName}" subido con ${result.count} preguntas — ya está en su categoría`);
+            setNote(
+                result.status === "approved"
+                    ? `✅ "${cleanName}" subido con ${result.count} preguntas — ya está en su categoría`
+                    : `⏳ "${cleanName}" subido con ${result.count} preguntas — pendiente de aprobación del administrador (tú ya puedes jugarlo)`
+            );
             setRaw("");
             setRawGroup(undefined);
             setTab("subidos");
@@ -364,7 +374,7 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
     const categoryNames = content ? Object.keys(content.categories) : [];
 
     // Same id the upload will use (the JSON's id wins over the typed name, like uploadTopic)
-    const targetId = content && name.trim() ? customTopicId(content.id || name.trim()) : null;
+    const targetId = content && name.trim() ? uploadTargetId(content.id || name.trim()) : null;
     const replaces = targetId !== null ? (uploaded.find((t) => t.id === targetId) ?? null) : null;
     // Same words in a different order/casing but another id: about to create a duplicate
     const lookalike =
@@ -623,8 +633,12 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
                                                     <b>{t.name}</b>{" "}
                                                     <span className="opacity-70">· {allGroups.find((g) => g.id === t.group)?.name ?? t.group}</span>
                                                     {t.tagline && <span className="block text-xs opacity-60 truncate">{t.tagline}</span>}
+                                                    {t.status === "rejected" && t.rejectReason && (
+                                                        <span className="block text-xs text-red-200">Motivo del rechazo: {t.rejectReason}</span>
+                                                    )}
                                                 </span>
                                                 <span className="flex items-center gap-2 shrink-0">
+                                                    <StatusBadge doc={t} showOwner={!!account?.isAdmin && !isMine(t, account)} />
                                                     {onEditTopic && (
                                                         <button
                                                             type="button"
@@ -849,7 +863,8 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
                             {/* Category list: custom first (editable/deletable), then official read-only */}
                             <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
                                 {customGroups.map((g) => {
-                                    const tCount = uploaded.filter((t) => t.group === g.id).length;
+                                    const tCount = visibleTopics.filter((t) => t.group === g.id).length;
+                                    const editable = canEdit(g, account);
                                     return (
                                         <div
                                             key={g.id}
@@ -865,24 +880,26 @@ export default function UploadTopicModal({ initialTab = "json", onClose, onEditT
                                                 </span>
                                             </span>
                                             <span className="flex items-center gap-2 shrink-0">
-                                                <span className="text-[11px] bg-yellow-300/20 text-yellow-200 px-2 py-0.5 rounded-full font-semibold">
-                                                    Custom
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => startEditGroup(g)}
-                                                    className="bg-white/15 hover:bg-yellow-300 hover:text-black px-2 py-0.5 rounded text-xs font-semibold cursor-pointer"
-                                                >
-                                                    ✏️ Editar
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => beginDeleteGroup(g)}
-                                                    className="opacity-70 hover:opacity-100 cursor-pointer"
-                                                    aria-label={`Borrar categoría ${g.name}`}
-                                                >
-                                                    🗑
-                                                </button>
+                                                <StatusBadge doc={g} showOwner={!isMine(g, account)} />
+                                                {editable && (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => startEditGroup(g)}
+                                                            className="bg-white/15 hover:bg-yellow-300 hover:text-black px-2 py-0.5 rounded text-xs font-semibold cursor-pointer"
+                                                        >
+                                                            ✏️ Editar
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => beginDeleteGroup(g)}
+                                                            className="opacity-70 hover:opacity-100 cursor-pointer"
+                                                            aria-label={`Borrar categoría ${g.name}`}
+                                                        >
+                                                            🗑
+                                                        </button>
+                                                    </>
+                                                )}
                                             </span>
                                         </div>
                                     );

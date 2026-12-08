@@ -2,6 +2,7 @@
 //
 // 1. Question content (offline): every topic has 5 categories x 5 levels x 2+ questions,
 //    each with 3 wrong options, all different from the answer.
+// Runs on the Firebase emulators (npm run test:jeopardy seeds them first), signed in as a fake admin.
 // 2. Question collection (Firestore): every topic is seeded.
 // 3. Live round (Firestore): creates a throwaway room, plays it with 6 fake players, deletes it.
 //    Checks: setup blocks joins until openRoom, host sets team count / max size / start countdown / new names,
@@ -33,6 +34,8 @@ import { rankTeams } from "../../../../src/Jeopardy/teams";
 import * as rs from "../../../../src/Jeopardy/multiplayer/roomService";
 import { splitClass } from "../../../../src/Jeopardy/multiplayer/teamMath";
 import { startReporting } from "../../../../src/Jeopardy/multiplayer/debugReports";
+import { refreshSession } from "../../../../src/Jeopardy/account/session";
+import { currentUid, makeAdmin, signInAs } from "../../../../scripts/test-auth";
 
 let failures = 0;
 function check(ok: boolean, label: string) {
@@ -155,6 +158,11 @@ for (const topic of TOPICS) {
     const snap = await getDocs(query(collection(db, "questions"), where("topic", "==", topic.id)));
     check(snap.size >= 50, `Firestore has ${topic.id} questions (${snap.size})`);
 }
+
+// Host actions need a teacher account (firestore.rules): sign in as an emulator admin
+await signInAs("round-test-admin", "round-test@test.edu", "Round Test");
+await makeAdmin(currentUid());
+await refreshSession();
 
 // ----- 3. Live round ---------------------------------------------------------
 
@@ -767,6 +775,8 @@ try {
         group: testGroupId,
         isNew: false,
         createdAt: Date.now(),
+        ownerUid: currentUid(),
+        status: "approved",
     });
     const { reassigned } = await deleteCustomGroup(testGroupId, "coding");
     const groupGone = !(await getDoc(doc(db, "custom_groups", testGroupId))).exists();

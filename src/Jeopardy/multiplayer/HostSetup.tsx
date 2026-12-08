@@ -3,7 +3,7 @@ import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { GROUPS, TOPICS } from "../topics";
 import { MOTION } from "./panelMode";
 import { useAllGroups } from "./customGroups";
-import { asTopicInfo, useCustomTopics, type CustomTopicDoc } from "./customTopics";
+import { asTopicInfo, isPlayable, useCustomTopics, type CustomTopicDoc } from "./customTopics";
 import { toggleRoomDebug } from "./debugSwitch";
 import ProfileMenu, { type MenuItem } from "./ProfileMenu";
 import { activeExtras, applySettings, cleanRooms, EXTRA_INFO, extrasOf, listOldRooms, openRoom, topicLabel, type Room } from "./roomService";
@@ -43,7 +43,8 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
     // Built-in + teacher-created categories and topics (live)
     const allGroups = useAllGroups();
     const custom = useCustomTopics();
-    const allTopics = useMemo(() => [...TOPICS, ...custom.map(asTopicInfo)], [custom]);
+    // Approved topics + my own pending ones (so I can test them before the review)
+    const allTopics = useMemo(() => [...TOPICS, ...custom.filter(isPlayable).map(asTopicInfo)], [custom]);
     const [group, setGroup] = useState(() => TOPICS.find((t) => t.id === room.topic)?.group ?? GROUPS[0].id);
     const activeGroup = allGroups.some((g) => g.id === group) ? group : allGroups[0].id;
     const [students, setStudents] = useState(() => last?.students ?? room.teams.length * room.maxTeamSize);
@@ -126,7 +127,7 @@ export default function HostSetup({ room, onExit, onLogout, onNewRoom }: Props) 
         setPerTeam(per);
     }
 
-    // Housekeeping: deletes every room except this one (the question bank is untouched)
+    // Housekeeping: deletes my other rooms (the admin: every room) except this one; the question bank is untouched
     async function cleanOldRooms() {
         try {
             const olds = await listOldRooms(room.code);

@@ -1,6 +1,8 @@
-import { collection, doc, getDocs, onSnapshot, query, setDoc, where, writeBatch } from "firebase/firestore";
+import { collection, deleteField, doc, getDocs, query, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
 import { useEffect, useMemo, useState } from "react";
 import { db } from "../../lib/firebase";
+import { isFree, isMine, nextStatus, ownerFields, ownerTag, watchVisible, type ReviewFields } from "../account/ownership";
+import { currentAccount } from "../account/session";
 import { MAX_GROUP_ID_CHARS, slug } from "../contentValidation";
 import { GROUPS, type TopicGroup } from "../topics";
 
@@ -32,7 +34,7 @@ export const SUGGESTED_GROUP_EMOJIS = [
     "🧩",
 ];
 
-export type CustomGroupDoc = {
+export type CustomGroupDoc = ReviewFields & {
     id: string; // custom-<slug>, <= 30 chars
     emoji: string; // 1..8 chars
     name: string; // 1..30 chars (without emoji)
@@ -43,6 +45,7 @@ export type MergedTopicGroup = TopicGroup & {
     emoji: string;
     label: string;
     isCustom: boolean;
+    status?: ReviewFields["status"];
 };
 
 const groupsCol = () => collection(db, "custom_groups");
@@ -56,16 +59,10 @@ const listeners = new Set<() => void>();
 function ensureListening() {
     if (started) return;
     started = true;
-    onSnapshot(
-        groupsCol(),
-        (snap) => {
-            cache = snap.docs
-                .map((d) => d.data() as CustomGroupDoc)
-                .sort((a, b) => a.createdAt - b.createdAt);
-            for (const l of listeners) l();
-        },
-        (e) => console.warn("Could not read custom groups", e)
-    );
+    watchVisible<CustomGroupDoc>("custom_groups", (docs) => {
+        cache = docs.sort((a, b) => a.createdAt - b.createdAt);
+        for (const l of listeners) l();
+    });
 }
 
 export function useCustomGroups(): CustomGroupDoc[] {
@@ -96,6 +93,7 @@ export function asTopicGroup(g: CustomGroupDoc): MergedTopicGroup {
         emoji: g.emoji,
         label: g.name,
         isCustom: true,
+        status: g.status,
     };
 }
 
@@ -185,13 +183,23 @@ export async function saveCustomGroup(input: SaveCustomGroupInput): Promise<Cust
         throw new Error(`El emoji no puede superar ${MAX_GROUP_EMOJI_CHARS} caracteres.`);
     }
 
-    const id = input.id ? customGroupId(input.id) : uniqueCustomGroupId(name, new Set(cache.map((g) => g.id)));
-    const existing = cache.find((g) => g.id === id);
+    let id = input.id ? customGroupId(input.id) : uniqueCustomGroupId(name, new Set(cache.map((g) => g.id)));
+    let existing = cache.find((g) => g.id === id);
+    const a = currentAccount();
+    // Someone else's category (visible approved one, or hidden pending one): make my own
+    if (a && !a.isAdmin && ((existing && !isMine(existing, a)) || (!existing && !(await isFree(doc(groupsCol(), id)))))) {
+        id = uniqueCustomGroupId(`${id}-${ownerTag(a)}`, new Set(cache.map((g) => g.id)));
+        existing = undefined;
+    }
+    const now = Date.now();
     const docData: CustomGroupDoc = {
         id,
         emoji,
         name,
-        createdAt: input.createdAt ?? existing?.createdAt ?? Date.now(),
+        createdAt: input.createdAt ?? existing?.createdAt ?? now,
+        ...ownerFields(existing),
+        status: nextStatus(existing),
+        updatedAt: now,
     };
     await setDoc(doc(groupsCol(), id), docData);
     return docData;
@@ -200,13 +208,21 @@ export async function saveCustomGroup(input: SaveCustomGroupInput): Promise<Cust
 // Deletes a custom group and safely reassigns any custom topics referencing it so none are orphaned
 export async function deleteCustomGroup(id: string, reassignToGroupId: string = GROUPS[0].id): Promise<{ reassigned: number }> {
     const targetGroup = reassignToGroupId && reassignToGroupId !== id ? reassignToGroupId : GROUPS[0].id;
-    const topicsSnap = await getDocs(query(topicsCol(), where("group", "==", id)));
+    const a = currentAccount();
+    if (!a) throw new Error("Inicia sesión como docente.");
+    // A teacher moves only their own topics (the rules allow nothing else); the admin moves all
+    const q = a.isAdmin ? query(topicsCol(), where("group", "==", id)) : query(topicsCol(), where("group", "==", id), where("ownerUid", "==", a.uid));
+    const topicsSnap = await getDocs(q);
 
     const CHUNK = 450;
     const topicDocs = topicsSnap.docs;
+    const now = Date.now();
     for (let i = 0; i < topicDocs.length; i += CHUNK) {
         const batch = writeBatch(db);
-        topicDocs.slice(i, i + CHUNK).forEach((d) => batch.update(d.ref, { group: targetGroup }));
+        topicDocs.slice(i, i + CHUNK).forEach((d) => {
+            const t = d.data() as ReviewFields;
+            batch.update(d.ref, { group: targetGroup, ...ownerFields(t), status: nextStatus(t), updatedAt: now });
+        });
         await batch.commit();
     }
 
@@ -214,4 +230,15 @@ export async function deleteCustomGroup(id: string, reassignToGroupId: string = 
     delBatch.delete(doc(groupsCol(), id));
     await delBatch.commit();
     return { reassigned: topicDocs.length };
+}
+
+// Admin review of a teacher's category
+export async function reviewCustomGroup(id: string, decision: "approved" | "rejected", reason = "") {
+    const me = currentAccount();
+    await updateDoc(doc(groupsCol(), id), {
+        status: decision,
+        reviewedBy: me?.uid ?? "",
+        reviewedAt: Date.now(),
+        rejectReason: decision === "rejected" && reason.trim() ? reason.trim().slice(0, 300) : deleteField(),
+    });
 }

@@ -74,7 +74,7 @@ teams, countdown, podium). Roughly ordered by value for a classroom.
 ## Known issues
 
 1. ~~Rooms are never cleaned up~~ → manual cleanup shipped ("🧹 Clean old rooms" in Setup + `npm run clean:rooms`), rooms now store `createdAt`. Remaining idea: a Firestore TTL policy on `createdAt` for automatic deletion (console setup, check Spark availability).
-2. **Anyone with the room code can control the room** by calling the Firestore API directly (the host PIN only gates the UI; rules can't tell host writes from player writes).
+2. **Anyone with the room code can control the room** by calling the Firestore API directly (opening a room needs a teacher account now, but room updates stay open because players write answers; rules can't tell host writes from player writes).
    *Fix idea:* Firebase anonymous auth; store `hostUid` and check it in the rules for host-only actions.
 3. **Duplicate player names are allowed** in the same room.
 4. **Host tab must stay open** — it is the game's clock: it reveals the options, closes each question and starts the game. If it's closed mid-question, the question stays open until it's reopened.

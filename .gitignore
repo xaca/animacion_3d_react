@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Google credentials for firebase-admin: never commit them
+*service-account*.json
+*firebase-adminsdk*.json
+.env*.local
