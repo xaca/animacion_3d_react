@@ -202,7 +202,7 @@ written in the code, and adding or removing an admin needs no deploy.
 1. [x] Google sign-in enabled in both Firebase projects (user, 2026-12-08).
 2. [x] Commit both repos (2026-12-08).
 3. [x] Jeopardy (admin + adoption done by user 2026-12-08): `npm run deploy` (site + rules) ✅ deployed 2026-12-08 → sign in → create `admins/{UID}` in the Console → `/admin` → Mantenimiento → adopt content. Hosting is blocked for everyone until `admins/{UID}` exists.
-4. [ ] TingoTango: key moved out of Downloads; `GOOGLE_APPLICATION_CREDENTIALS` set; `firebase login:use` with the account that owns `tingotango-c2f90`; `npm run migrate` → `npm run deploy` → admin doc → adopt.
+4. [~] TingoTango: ✅ key moved to ~/.firebase-keys, ✅ login:use set, ✅ migrate done (149 questions + 1 topic, 2026-12-08); deploy blocked for Claude → user runs it. Remaining: `GOOGLE_APPLICATION_CREDENTIALS` set; `firebase login:use` with the account that owns `tingotango-c2f90`; `npm run migrate` → `npm run deploy` → admin doc → adopt.
 5. [ ] User checks the new TingoTango site (later).
 6. [ ] Then: remove `src/TingoTango`, the `/tingo` route, tingo scripts and `tingo_*` rules from this repo; delete the old `tingo_*` data in `jeopardy-76b82`.
 7. [x] EmailJS configured (service_gxh46qs, template_wv887cr; keys in .env.local) and live on Jeopardy 2026-12-08 Service ID, Template ID and Public Key in `.env.local` (both repos). The EmailJS account password is never needed.
