@@ -203,6 +203,6 @@ written in the code, and adding or removing an admin needs no deploy.
 2. [x] Commit both repos (2026-12-08).
 3. [x] Jeopardy (admin + adoption done by user 2026-12-08): `npm run deploy` (site + rules) ✅ deployed 2026-12-08 → sign in → create `admins/{UID}` in the Console → `/admin` → Mantenimiento → adopt content. Hosting is blocked for everyone until `admins/{UID}` exists.
 4. [x] TingoTango live at https://tingotango-c2f90.web.app (data copied, deployed and admin created by user, 2026-12-08).
-5. [ ] User checks the new TingoTango site (later).
-6. [ ] Then: remove `src/TingoTango`, the `/tingo` route, tingo scripts and `tingo_*` rules from this repo; delete the old `tingo_*` data in `jeopardy-76b82`.
+5. [x] User checked the new TingoTango site (2026-12-08).
+6. [~] ✅ Code removed + /tingo redirect (2026-12-08); old data deletion pending user OK. Was: remove `src/TingoTango`, the `/tingo` route, tingo scripts and `tingo_*` rules from this repo; delete the old `tingo_*` data in `jeopardy-76b82`.
 7. [x] EmailJS configured (service_gxh46qs, template_wv887cr; keys in .env.local) and live on Jeopardy 2026-12-08 Service ID, Template ID and Public Key in `.env.local` (both repos). The EmailJS account password is never needed.

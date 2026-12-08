@@ -2,10 +2,9 @@
 //import Home from "./Home/Home.tsx";
 import Jeopardy from "./Jeopardy/Jeopardy.tsx";
 //import PhaserGame from "./PhaserGame/PhaserGame.tsx";
-import TingoTango from "./TingoTango/TingoTango.tsx";
 
-// Two independent games in one deploy: /tingo/* is TingoTango, everything else is
-// Jeopardy (the live site). Each game routes internally under its own prefix.
+// Jeopardy (the live site). TingoTango moved to its own repo and Firebase project
+// (https://tingotango-c2f90.web.app); /tingo/* links are redirected there by firebase.json.
 export default function App() {
-    return location.pathname.startsWith("/tingo") ? <TingoTango basePath="/tingo" /> : <Jeopardy />;
+    return <Jeopardy />;
 }

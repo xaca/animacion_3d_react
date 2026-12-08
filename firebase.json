@@ -37,6 +37,18 @@
           }
         ]
       }
+    ],
+    "redirects": [
+      {
+        "source": "/tingo",
+        "destination": "https://tingotango-c2f90.web.app/",
+        "type": 301
+      },
+      {
+        "source": "/tingo/:path*",
+        "destination": "https://tingotango-c2f90.web.app/:path",
+        "type": 301
+      }
     ]
   },
   "auth": {

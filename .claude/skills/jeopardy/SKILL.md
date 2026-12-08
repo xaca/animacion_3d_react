@@ -10,7 +10,7 @@ multiple-choice questions on their phones. 20 topics / 1100 questions, organized
 (`GROUPS` in topics.ts, tabs in Setup): 💻 Coding (Java, "Java a Fondo" — in Spanish —, C#, JavaScript — 75 each — HTML & CSS, OOP),
 🎨 Design (UX/UI, Graphic Design), 🤖 Tech & AI (AI, Technology), 🇬🇧 English (A1, B1), 🎉 Popular Culture (Popular Culture, Video Games, Books), 🎵 Music (Rap & Hip-Hop, Reggaeton, Pop, Rock), ⚽ Sports (50 each). Live at **https://jeopardy-76b82.web.app**.
 
-This repo (`react_test`) is a lab of class examples; `src/App.tsx` routes by prefix: `/tingo/*` renders the independent TingoTango game (`src/TingoTango`, own Firestore collections `tingo_rooms`/`tingo_questions`), everything else renders `<Jeopardy />`.
+This repo (`react_test`) is a lab of class examples; `src/App.tsx` renders `<Jeopardy />`. TingoTango moved (2026-12-08) to its own repo `../tingo-tango` and Firebase project `tingotango-c2f90`; `firebase.json` redirects old `/tingo/*` links to https://tingotango-c2f90.web.app.
 Stack: React 19 + TypeScript (strict, `noUnusedLocals`) + Vite + Tailwind 4 + Firebase 13 (Firestore + Hosting).
 
 For improvement ideas and known issues, read [backlog.md](backlog.md) before planning new work.
