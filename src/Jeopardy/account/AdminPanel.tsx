@@ -404,6 +404,13 @@ function SharePanel({ invite, setNote }: { invite: InviteDoc; setNote: SetNote }
                     </button>
                 )}
             </div>
+            {emailJsEnabled && (
+                <p className="text-xs opacity-70">
+                    💡 Los primeros correos automáticos suelen llegar a <b>Spam</b>. Avísale al docente por WhatsApp que lo busque ahí y lo
+                    marque como “No es spam”; los siguientes llegarán a la bandeja de entrada. El botón 📧 Gmail (enviado a mano desde tu
+                    correo) casi nunca cae en spam.
+                </p>
+            )}
         </div>
     );
 }

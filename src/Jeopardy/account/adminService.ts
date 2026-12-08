@@ -78,7 +78,7 @@ export function defaultInviteMessage(invite: Pick<InviteDoc, "email" | "invitedB
         body: [
             `¡Hola! 👋`,
             ``,
-            `Te invito${from ? ` (${from.trim()})` : ""} a ${APP_NAME}, el juego de preguntas para la clase, como docente.`,
+            `${from ? `${from.trim()} te invita` : "Te invitamos"} a ${APP_NAME}, el juego de preguntas para la clase, como docente.`,
             ``,
             `1. Abre este enlace: ${link}`,
             `2. Inicia sesión con tu cuenta de Google: ${invite.email}`,
